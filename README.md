@@ -6,15 +6,23 @@ Assistant.
 
 ## How it works
 
-Blizzard does not let an addon pick a spell during combat. A button's action can only be changed out of
-combat, so IWIN does the choosing ahead of time:
+Blizzard does not let an addon pick a spell during combat, and one macro cannot hold a priority either:
+when a `/cast` of a spell on the global cooldown fails (on cooldown, out of range, Execute above 20%), the
+game runs none of the lines after it. A single "try everything" macro therefore casts its first spell out
+of combat and nothing at all once the fight starts. So IWIN works in steps:
 
-1. Out of combat, IWIN reads your spellbook and talents and builds a **priority macro** for your class
-   and spec: one `/cast` line per spell, best first.
-2. That macro goes on a secure button (`IWIN_Button`).
-3. In combat, every press runs the macro. The game tries each line in turn and skips any spell that is on
-   cooldown, out of range, short on mana or rage, or not usable yet (Execute above 20%, Overpower with no
-   dodge, Revenge with no block). The first spell that can go off goes off.
+1. Out of combat, IWIN reads your spellbook and talents and builds your class and spec's priority, then
+   splits it into **steps**: one small macro per global-cooldown spell, each also carrying
+   `/startattack` and the off-GCD spells (Bloodrage, `!Heroic Strike`, `!Auto Shot`), which can fail
+   without blocking the line after them.
+2. The steps go on a secure button (`IWIN_Button`).
+3. In combat, a secure snippet (the same mechanism GnomeSequencer uses, and the only way an addon may
+   change a button mid-fight) moves the button to the next step on every press. **Spam the key**: a step
+   whose spell is not ready does nothing, and the next press tries the next one, so something goes off as
+   soon as the global cooldown allows.
+
+The button acts when the key or mouse button is released, for every way of pressing it, so a step is
+never skipped on the key-down half of a press. Each fight starts again from the first step.
 
 It rebuilds whenever you learn a spell, spend a talent point or gain a druid form, and waits for the end
 of combat if that happens mid-fight.
@@ -48,7 +56,7 @@ the game. The folder name has to match `IWIN-forever.toc`, or WoW will not load 
 | `/iwin spec <name>` / `auto` | Forces one of your class's priorities |
 | `/iwin scale <0.5-2>` / `reset` | Size and position |
 
-Hovering the button lists the macro lines.
+Hovering the button lists the priority and how many steps it has.
 
 ## Priorities
 
@@ -79,9 +87,12 @@ All of them live in `Rotations.lua` as plain data, with the rules for editing th
 
 - Damage only. Healing has no single right answer, so healers get their damage priority.
 - Spell names are English; another client language needs `Rotations.lua` translated.
-- A secure macro is capped at 255 characters. `/iwin target` adds a line, and the lowest-value lines
-  are left out to make room; `/iwin` lists anything left out.
-- Pressing a macro that tries several spells makes the game print "not ready yet" errors. IWIN clears the
+- Steps are tried in turn, not by priority: the snippet that moves between them cannot see cooldowns,
+  so when two spells are both ready, whichever step comes up first goes off. Steps whose spell rarely
+  works (Charge in combat, Execute above 20%) cost a press, not a global cooldown.
+- Each step is capped at 255 characters. `/iwin target` adds a line to every step, and the lowest-value
+  lines are left out if a step would not fit; `/iwin` lists anything left out.
+- Spamming steps makes the game print "not ready yet" errors. IWIN clears the
   red text after each press; the spoken error can be turned off in Sound settings (Error Speech).
 - Off-global-cooldown abilities (Heroic Strike, Maul, Raptor Strike) are queued on every press when you
   have the rage or mana, which can starve the bigger hits of rage at low gear levels.

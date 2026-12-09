@@ -72,16 +72,43 @@ end)
 for _, c in ipairs(CLASSES) do
 	for _, spec in ipairs(ns.ROTATIONS[c]) do
 		test(c .. " " .. spec.spec .. " fits with every spell known", function()
-			local r = assert(ns.BuildMacro(c, everything(spec), ALL_FORMS, { spec = spec.spec }))
+			local r = assert(ns.BuildMacro(c, everything(spec), ALL_FORMS, { spec = spec.spec, target = true }))
 			eq(r.spec, spec.spec)
-			assert(#r.text <= ns.MAX_MACRO, #r.text .. " characters:\n" .. r.text)
 			eq(#r.dropped, 0, "dropped " .. table.concat(r.dropped, " | "))
-			assert(r.text ~= "", "empty macro")
-			for line in (r.text .. "\n"):gmatch("(.-)\n") do
-				assert(line:match("^/%a+"), "not a slash command: " .. line)
-				lacks(line, "{")
-				lacks(line, "  ")
+			assert(#r.steps > 1, "one step cannot hold a priority")
+			for _, step in ipairs(r.steps) do
+				assert(#step <= ns.MAX_MACRO, #step .. " characters:\n" .. step)
+				for line in (step .. "\n"):gmatch("(.-)\n") do
+					assert(line:match("^/%a+"), "not a slash command: " .. line)
+					lacks(line, "{")
+					lacks(line, "  ")
+				end
 			end
+		end)
+
+		-- The bug: one macro of many /casts stops at the first global-cooldown spell that fails, so in
+		-- combat nothing after it ran. A step may hold only one global-cooldown spell, and it goes last.
+		test(c .. " " .. spec.spec .. " has one global-cooldown spell per step, last", function()
+			local r = assert(ns.BuildMacro(c, everything(spec), ALL_FORMS, { spec = spec.spec }))
+			local gcd, offgcd = {}, {}
+			for _, l in ipairs(r.lines) do
+				if l.spell or l.seq then
+					if l.offgcd then offgcd[l.text] = true else gcd[l.text] = true end
+				end
+			end
+			local seen = {}
+			for _, step in ipairs(r.steps) do
+				local stepLines = {}
+				for line in (step .. "\n"):gmatch("(.-)\n") do stepLines[#stepLines + 1] = line end
+				local last = stepLines[#stepLines]
+				assert(gcd[last], "step does not end in a global-cooldown spell:\n" .. step)
+				seen[last] = true
+				for i = 1, #stepLines - 1 do
+					assert(not gcd[stepLines[i]], "two global-cooldown spells in one step:\n" .. step)
+				end
+				for text in pairs(offgcd) do has(step, text) end
+			end
+			for text in pairs(gcd) do assert(seen[text], "no step for " .. text) end
 		end)
 	end
 end
@@ -126,7 +153,35 @@ end)
 
 test("unknown spells are left out", function()
 	local r = ns.BuildMacro("WARRIOR", set({ "Heroic Strike" }))
-	eq(r.text, "/startattack\n/cast Heroic Strike")
+	eq(r.text, "/startattack\n/cast !Heroic Strike")
+end)
+
+test("only off-GCD spells known: one step with all of them", function()
+	local r = ns.BuildMacro("WARRIOR", set({ "Heroic Strike", "Bloodrage" }))
+	eq(#r.steps, 1)
+	eq(r.steps[1], "/startattack\n/cast [combat] Bloodrage\n/cast !Heroic Strike")
+end)
+
+test("Arms steps: attack and off-GCD lines first, then one strike each", function()
+	local r = ns.BuildMacro("WARRIOR", set({ "Heroic Strike", "Bloodrage", "Charge", "Execute", "Mortal Strike" }))
+	local head = "/startattack\n/cast [combat] Bloodrage\n/cast !Heroic Strike\n"
+	eq(#r.steps, 3)
+	eq(r.steps[1], head .. "/cast [nocombat] Charge")
+	eq(r.steps[2], head .. "/cast Execute")
+	eq(r.steps[3], head .. "/cast Mortal Strike")
+end)
+
+test("on-next-swing attacks carry ! so a second press does not cancel them", function()
+	for _, c in ipairs(CLASSES) do
+		for _, spec in ipairs(ns.ROTATIONS[c]) do
+			for _, l in ipairs(spec.lines) do
+				local name = l.cast and l.cast:gsub("^!", "")
+				if name == "Heroic Strike" or name == "Maul" or name == "Raptor Strike" then
+					eq(l.cast, "!" .. name, c .. " " .. spec.spec)
+				end
+			end
+		end
+	end
 end)
 
 test("every class can cast something at level 1", function()
@@ -142,6 +197,7 @@ end)
 test("a sequence left with one spell becomes a plain cast", function()
 	local r = ns.BuildMacro("PRIEST", set({ "Smite" }))
 	eq(r.text, "/stopmacro [channeling]\n/cast Smite")
+	eq(r.steps[1], r.text)
 end)
 
 test("a sequence keeps only known spells, in order", function()
@@ -151,7 +207,9 @@ end)
 
 test("a macro with nothing to cast is empty", function()
 	eq(ns.BuildMacro("WARRIOR", {}).text, "")
+	eq(#ns.BuildMacro("WARRIOR", {}).steps, 0)
 	eq(ns.BuildMacro("HUNTER", {}).text, "")
+	eq(#ns.BuildMacro("HUNTER", {}).steps, 0)
 end)
 
 test("! is kept on the cast but not on the known check", function()
@@ -175,7 +233,7 @@ test("druid form tokens use this character's form indices", function()
 	local r = ns.BuildMacro("DRUID", set({ "Wrath", "Claw", "Rake", "Maul" }), { bear = 1, cat = 2 })
 	has(r.text, "/startattack [form:1/2]")
 	has(r.text, "/castsequence [form:2] reset=target Rake, Claw, Claw, Claw")
-	has(r.text, "/cast [form:1] Maul")
+	has(r.text, "/cast [form:1] !Maul")
 	has(r.text, "/cast [noform] Wrath")
 end)
 
@@ -194,15 +252,19 @@ test("ResolveCond", function()
 	eq(ns.ResolveCond("[{caster}]", {}), "[noform]")
 end)
 
-test("auto-target adds a line and is cut first when over the limit", function()
-	local r = ns.BuildMacro("WARRIOR", set({ "Heroic Strike" }), {}, { target = true })
-	eq(r.text, "/targetenemy [noharm][dead]\n/startattack\n/cast Heroic Strike")
-	-- The full Balance druid macro is near the limit, so the target line has to go.
-	local balance = ns.ROTATIONS.DRUID[1]
-	local full = ns.BuildMacro("DRUID", everything(balance), ALL_FORMS, { target = true })
-	assert(#full.text <= ns.MAX_MACRO)
-	lacks(full.text, "/targetenemy")
-	eq(full.dropped[1], "/targetenemy [noharm][dead]")
+test("auto-target goes in every step and is cut first when a step is over the limit", function()
+	local known = set({ "Heroic Strike", "Execute", "Mortal Strike" })
+	local r = ns.BuildMacro("WARRIOR", known, {}, { target = true })
+	for _, step in ipairs(r.steps) do has(step, "/targetenemy [noharm][dead]\n/startattack\n") end
+	local saved = ns.MAX_MACRO
+	ns.MAX_MACRO = 60
+	local cut = ns.BuildMacro("WARRIOR", known, {}, { target = true })
+	ns.MAX_MACRO = saved
+	for _, step in ipairs(cut.steps) do
+		assert(#step <= 60, step)
+		lacks(step, "/targetenemy")
+	end
+	eq(cut.dropped[1], "/targetenemy [noharm][dead]")
 end)
 
 test("nothing cuttable left over the limit is an error, not a broken macro", function()
@@ -227,7 +289,9 @@ if os.getenv("IWIN_PRINT") then
 	for _, c in ipairs(CLASSES) do
 		for _, spec in ipairs(ns.ROTATIONS[c]) do
 			local r = ns.BuildMacro(c, everything(spec), ALL_FORMS, { spec = spec.spec })
-			print(("== %s %s (%d chars)\n%s\n"):format(c, spec.spec, #r.text, r.text))
+			print(("== %s %s, %d steps"):format(c, spec.spec, #r.steps))
+			for i, step in ipairs(r.steps) do print(("-- step %d (%d chars)\n%s"):format(i, #step, step)) end
+			print()
 		end
 	end
 end

@@ -1,10 +1,11 @@
 -- IWIN: one button that casts the next spell in your rotation.
 --
--- Blizzard's addon rules stop any addon from choosing a spell during combat: a secure button's
--- action can only be changed out of combat. So IWIN builds a priority macro from the spells this
--- character knows, out of combat, and hands it to a secure button; in combat the game itself walks
--- the macro and casts the first spell that works. When the client offers Blizzard's own
--- Single-Button Assistant (C_AssistedCombat), IWIN can use that instead (`/iwin mode`).
+-- Blizzard's addon rules stop any addon from choosing a spell during combat. So IWIN builds the
+-- priority from the spells this character knows, out of combat, as one small macro per spell (a
+-- step), and hands them to a secure button. In combat a secure snippet moves the button to the next
+-- step on every press, so spamming the key keeps trying spells until one goes off. When the client
+-- offers Blizzard's own Single-Button Assistant (C_AssistedCombat), IWIN can use that instead
+-- (`/iwin mode`).
 
 local addonName, ns = ...
 
@@ -130,27 +131,60 @@ function ns.BuildMacro(class, known, forms, opts)
 		end
 	end
 
-	local function length()
-		local n = #lines - 1
-		for _, l in ipairs(lines) do n = n + #l.text end
-		return n
-	end
+	local steps = ns.BuildSteps(lines)
 	local dropped = {}
-	while length() > ns.MAX_MACRO do
+	while ns.Longest(steps) > ns.MAX_MACRO do
 		local worst, at
 		for i, l in ipairs(lines) do
 			if l.cut and (not worst or l.cut >= worst) then worst, at = l.cut, i end
 		end
-		if not at then return nil, "macro for " .. spec.spec .. " is over " .. ns.MAX_MACRO .. " characters" end
+		if not at then return nil, "a step of " .. spec.spec .. " is over " .. ns.MAX_MACRO .. " characters" end
 		dropped[#dropped + 1] = table.remove(lines, at).text
+		steps = ns.BuildSteps(lines)
 	end
 
 	local texts = {}
 	for i, l in ipairs(lines) do texts[i] = l.text end
-	-- A macro of nothing but /startattack or /petattack casts nothing, so treat it as empty.
-	local casts = false
-	for _, l in ipairs(lines) do if l.spell or l.seq then casts = true end end
-	return { spec = spec.spec, text = casts and table.concat(texts, "\n") or "", lines = lines, dropped = dropped }
+	-- `text` is the whole priority, for reading; `steps` are the macros the button cycles through.
+	-- Nothing but /startattack or /petattack casts nothing, so that is treated as empty.
+	return { spec = spec.spec, text = #steps > 0 and table.concat(texts, "\n") or "", lines = lines,
+		steps = steps, dropped = dropped }
+end
+
+-- A failed /cast of a spell on the global cooldown stops every later line of a macro, so one macro
+-- cannot hold a priority: in combat its first line fails and nothing after it runs. Instead each
+-- global-cooldown line becomes a macro of its own, a step, and the button moves to the next step on
+-- every press (the secure snippet in the game half below). Every step carries the plain slash
+-- commands (/startattack, /stopmacro [channeling]) and the off-GCD lines ahead of its one cast:
+-- an off-GCD spell that fails does not block the line after it.
+function ns.BuildSteps(lines)
+	local head, gcd, offgcd = {}, {}, false
+	for _, l in ipairs(lines) do
+		if not (l.spell or l.seq) then
+			head[#head + 1] = l.text
+		elseif l.offgcd then
+			head[#head + 1] = l.text
+			offgcd = true
+		else
+			gcd[#gcd + 1] = l.text
+		end
+	end
+	local steps = {}
+	for _, cast in ipairs(gcd) do
+		local t = {}
+		for i, h in ipairs(head) do t[i] = h end
+		t[#t + 1] = cast
+		steps[#steps + 1] = table.concat(t, "\n")
+	end
+	-- Only off-GCD spells known (a level 1 Warrior's Heroic Strike): one step of them.
+	if #steps == 0 and offgcd then steps[1] = table.concat(head, "\n") end
+	return steps
+end
+
+function ns.Longest(steps)
+	local n = 0
+	for _, s in ipairs(steps) do if #s > n then n = #s end end
+	return n
 end
 
 -------------------------------------------------------------------------------
@@ -304,9 +338,11 @@ button:SetSize(48, 48)
 button:SetFrameStrata("MEDIUM")
 button:SetClampedToScreen(true)
 button:SetMovable(true)
--- Both: the secure template acts on whichever one the ActionButtonUseKeyDown setting asks for,
--- which is also what makes /click and the key binding work.
-button:RegisterForClicks("AnyDown", "AnyUp")
+-- Act on release only, for the mouse, the key binding and /click alike: a mouse click always acts on
+-- release, and /click sends a release unless told otherwise. One action per press is what keeps the
+-- step snippet below from skipping a step on the key-down half of a press.
+button:SetAttribute("useOnKeyDown", false)
+button:RegisterForClicks("AnyUp")
 button:RegisterForDrag("LeftButton")
 
 local icon = button:CreateTexture(nil, "ARTWORK")
@@ -320,6 +356,27 @@ button:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
 local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 label:SetPoint("TOP", button, "BOTTOM", 0, -2)
 label:SetText("IWIN")
+
+-- Runs in Blizzard's restricted environment before every click, in combat too: the one place an
+-- addon may change a button's action mid-fight. It cannot see cooldowns or buffs, only attributes,
+-- so it moves to the next step and the game tries that step's spell.
+local STEP_SNIPPET = [[
+	if down then return end
+	local n = self:GetAttribute("iwin-n") or 0
+	if n < 2 then return end
+	local i = (self:GetAttribute("iwin-i") or 0) % n + 1
+	self:SetAttribute("iwin-i", i)
+	self:SetAttribute("macrotext", self:GetAttribute("iwin-m" .. i))
+]]
+local canStep = SecureHandlerWrapScript and pcall(SecureHandlerWrapScript, button, "OnClick", button, STEP_SNIPPET)
+
+-- Hands the steps to the secure button. Out of combat only.
+local function setSteps(steps)
+	local old = button:GetAttribute("iwin-n") or 0
+	for i = 1, math.max(old, #steps) do button:SetAttribute("iwin-m" .. i, steps[i]) end
+	button:SetAttribute("iwin-n", canStep and #steps or math.min(#steps, 1))
+	button:SetAttribute("iwin-i", 0)
+end
 
 local pending = false
 ns.current = nil
@@ -401,14 +458,17 @@ function ns.Apply()
 	end
 	ns.usingAssistant = assistant and true or false
 	if assistant then
+		setSteps({})
 		button:SetAttribute("type", "spell")
 		button:SetAttribute("spell", assistant)
 		button:SetAttribute("macrotext", nil)
-	elseif result and result.text ~= "" then
+	elseif result and #result.steps > 0 then
+		setSteps(result.steps)
 		button:SetAttribute("type", "macro")
-		button:SetAttribute("macrotext", result.text)
+		button:SetAttribute("macrotext", result.steps[1])
 		button:SetAttribute("spell", nil)
 	else
+		setSteps({})
 		button:SetAttribute("type", nil)
 		if err then say(err) end
 	end
@@ -442,8 +502,9 @@ button:SetScript("OnEnter", function(self)
 	if ns.usingAssistant then
 		GameTooltip:AddLine("Using Blizzard's Single-Button Assistant", 1, 1, 1)
 	elseif ns.current then
-		GameTooltip:AddLine(ns.current.spec .. " priority:", 1, 1, 1)
+		GameTooltip:AddLine(ns.current.spec .. " priority, " .. #ns.current.steps .. " steps:", 1, 1, 1)
 		for _, l in ipairs(ns.current.lines) do GameTooltip:AddLine(l.text, 0.8, 0.8, 0.8) end
+		if #ns.current.steps > 1 then GameTooltip:AddLine("Each press tries the next step: spam it.", 0.5, 0.5, 0.5) end
 	end
 	if not db.locked then GameTooltip:AddLine("Drag to move. /iwin lock to stop that.", 0.5, 0.5, 0.5) end
 	GameTooltip:Show()
@@ -495,7 +556,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		register(REDRAW, isRedraw)
 		ns.Apply()
 	elseif event == "PLAYER_REGEN_ENABLED" then
-		if pending then ns.Apply() else queueRedraw() end
+		-- The next fight starts from the top of the priority (Charge, the Seal, the opener).
+		if pending then ns.Apply() else button:SetAttribute("iwin-i", 0) queueRedraw() end
 	elseif isRebuild[event] then
 		ns.Apply()
 	elseif isRedraw[event] then
@@ -540,6 +602,8 @@ SlashCmdList.IWIN = function(input)
 			say(ns.current.spec .. " priority (" .. why .. "):")
 			for _, l in ipairs(ns.current.lines) do print("   " .. l.text) end
 			for _, d in ipairs(ns.current.dropped) do print("   (left out to fit: " .. d .. ")") end
+			say(#ns.current.steps .. " steps; each press tries the next one, so keep pressing."
+				.. (canStep and "" or " This client has no secure snippets, so only the first step is used."))
 		else
 			say("Nothing to cast yet. Learn a spell, then try again.")
 		end
