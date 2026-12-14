@@ -63,7 +63,7 @@ Left-click shows or hides the IWIN button (out of combat, like `/iwin show` and 
 goes grey while it is hidden), right-click opens that options page, and dragging moves it round the
 edge of the map. Like the rest of IWIN's settings it is saved per character, in `IWIN_DB`. Its icon,
 like the one in the AddOns list, is the CurseForge avatar, drawn by `tools/make_icon.py` into
-`media/`. `Minimap.lua` is the same code as in ReverseKek, Flight Deck and WoDoom.
+`media/`. `Minimap.lua` is the same code as in Cross-Faction Translator, Flight Deck and WoDoom.
 
 ## Priorities
 
