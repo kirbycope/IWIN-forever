@@ -4,9 +4,10 @@
 ## Author: kirbycope
 ## Version: @project-version@
 ## SavedVariablesPerCharacter: IWIN_DB
-## IconTexture: Interface\Icons\Ability_Warrior_Charge
+## IconTexture: Interface\AddOns\IWIN-forever\media\icon
 ## Category: Combat
 ## X-Curse-Project-ID: 1815099
 
 Rotations.lua
 Core.lua
+Minimap.lua

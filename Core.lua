@@ -549,6 +549,25 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		end
 		db = IWIN_DB
 		events:UnregisterEvent("ADDON_LOADED")
+		if type(db.minimap) ~= "table" then db.minimap = { show = false, angle = 275 } end
+		ns.MinimapButton.Setup({
+			title = "IWIN",
+			variable = "IWIN_MINIMAP_BUTTON",
+			frame = "IWINMinimapButton",
+			icon = "Interface\\AddOns\\" .. addonName .. "\\media\\minimap",
+			saved = function() return db.minimap end,
+			onClick = function() SlashCmdList.IWIN(db.shown and "hide" or "show") end,
+			leftClick = "show or hide the IWIN button",
+			dimmed = function() return not db.shown end,
+			tooltip = function(tip)
+				if ns.usingAssistant then
+					tip:AddLine("Using Blizzard's Single-Button Assistant", 1, 1, 1)
+				elseif ns.current and ns.current.spec then
+					tip:AddLine(ns.current.spec .. " priority, " .. #ns.current.steps .. " steps", 1, 1, 1)
+				end
+				tip:AddLine(db.shown and "The IWIN button is on screen" or "The IWIN button is hidden", 0.8, 0.8, 0.8)
+			end,
+		})
 	elseif event == "PLAYER_LOGIN" then
 		place()
 		button:SetShown(db.shown)

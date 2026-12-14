@@ -58,6 +58,13 @@ the game. The folder name has to match `IWIN-forever.toc`, or WoW will not load 
 
 Hovering the button lists the priority and how many steps it has.
 
+The minimap button is off until you turn it on: Options, AddOns, IWIN, **Show minimap button**.
+Left-click shows or hides the IWIN button (out of combat, like `/iwin show` and `hide`; the icon
+goes grey while it is hidden), right-click opens that options page, and dragging moves it round the
+edge of the map. Like the rest of IWIN's settings it is saved per character, in `IWIN_DB`. Its icon,
+like the one in the AddOns list, is the CurseForge avatar, drawn by `tools/make_icon.py` into
+`media/`. `Minimap.lua` is the same code as in Crosstalk, Flight Deck and WoDoom.
+
 ## Priorities
 
 Spec is the talent tree you have put the most points in, so a Protection Paladin at level 15 gets the
@@ -99,7 +106,8 @@ All of them live in `Rotations.lua` as plain data, with the rules for editing th
 
 ## Tests
 
-The macro builder is pure Lua and is tested without the game:
+The macro builder is pure Lua and is tested without the game. The same run loads `Core.lua` and
+`Minimap.lua` into a small stub of the WoW API to check the minimap button and its options checkbox:
 
 ```bash
 luajit tests/run_tests.lua                 # from this folder
@@ -113,7 +121,7 @@ CI runs them on every push and pull request (`.github/workflows/tests.yml`).
 `.github/workflows/release.yml` cuts a release whenever a pull request is merged into `main`, or by hand
 from the Actions tab (Release, Run workflow, with a patch, minor or major bump). It tags the next `v*`
 version and runs [BigWigs' packager](https://github.com/BigWigsMods/packager), which writes the version
-into the toc, zips the addon without `tests/` (see `.pkgmeta`), and publishes a GitHub release with a
+into the toc, zips the addon without `tests/` and `tools/` (see `.pkgmeta`), and publishes a GitHub release with a
 changelog built from the commits.
 
 The same run uploads to CurseForge once two things are set up:
@@ -127,4 +135,4 @@ Without them the release still goes to GitHub and the CurseForge step is skipped
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Credits are in [CREDITS.md](CREDITS.md).
