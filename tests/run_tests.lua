@@ -296,5 +296,159 @@ if os.getenv("IWIN_PRINT") then
 	end
 end
 
+-------------------------------------------------------------------------------
+-- In the client: Core.lua and Minimap.lua against a small stub of the WoW API. Widget methods the
+-- stub does not define do nothing, so this checks the addon's wiring, not Blizzard's widgets.
+-------------------------------------------------------------------------------
+
+local client = {}
+do
+	local noop = function() end
+	local Widget = {}
+	Widget.__index = function(_, k)
+		local m = rawget(Widget, k)
+		if m then return m end
+		if type(k) == "string" and k:match("^%u") then return noop end
+	end
+	local frames = {}
+	local function new(parent)
+		local w = setmetatable({ _shown = true, _scripts = {}, _events = {}, _parent = parent }, Widget)
+		frames[#frames + 1] = w
+		return w
+	end
+	function Widget:SetScript(n, f) self._scripts[n] = f end
+	function Widget:RegisterEvent(e) self._events[e] = true end
+	function Widget:UnregisterEvent(e) self._events[e] = nil end
+	function Widget:Show() self._shown = true end
+	function Widget:Hide() self._shown = false end
+	function Widget:SetShown(v) self._shown = v and true or false end
+	function Widget:IsShown() return self._shown end
+	function Widget:SetPoint(...) self._point = { ... } end
+	function Widget:SetSize(w, h) self._w, self._h = w, h end
+	function Widget:GetWidth() return self._w end
+	function Widget:GetHeight() return self._h end
+	function Widget:CreateTexture() return new(self) end
+	function Widget:CreateFontString() return new(self) end
+	function Widget:SetTexture(t) self._texture = t end
+	function Widget:SetDesaturated(d) self._desaturated = d end
+
+	CreateFrame = function(_, name, parent)
+		local w = new(parent)
+		if name then _G[name] = w end
+		return w
+	end
+	UIParent = new()
+	Minimap = new()
+	Minimap:SetSize(140, 140)
+	Minimap.GetCenter = function() return 1000, 700 end
+	Minimap.GetEffectiveScale = function() return 1 end
+	GameTooltip = new()
+	C_Timer = { After = noop }
+	client.combat = false
+	InCombatLockdown = function() return client.combat end
+	SlashCmdList = {}
+	client.settings = { categories = {}, checkboxes = {} }
+	Settings = {
+		VarType = { Boolean = "boolean", String = "string", Number = "number" },
+		RegisterVerticalLayoutCategory = function(name)
+			return { name = name, GetID = function() return name end }, {}
+		end,
+		RegisterProxySetting = function(cat, variable, varType, name, default, get, set)
+			return { variable = variable, name = name, default = default,
+				GetValue = function() return get() end, SetValue = function(_, v) set(v) end }
+		end,
+		CreateCheckbox = function(cat, setting) table.insert(client.settings.checkboxes, setting) end,
+		RegisterAddOnCategory = function(cat) table.insert(client.settings.categories, cat) end,
+		OpenToCategory = function(id) client.settings.opened = id end,
+	}
+
+	-- Loads the addon fresh with IWIN_DB set to saved, then fires ADDON_LOADED.
+	function client.load(saved)
+		frames, IWIN_DB, IWINMinimapButton = {}, saved, nil
+		client.settings.categories, client.settings.checkboxes, client.settings.opened = {}, {}, nil
+		local cns = {}
+		local realPrint = print
+		print = noop
+		for _, f in ipairs({ "Rotations.lua", "Core.lua", "Minimap.lua" }) do
+			assert(loadfile(f))("IWIN-forever", cns)
+		end
+		for _, f in ipairs(frames) do
+			if f._events.ADDON_LOADED and f._scripts.OnEvent then f._scripts.OnEvent(f, "ADDON_LOADED", "IWIN-forever") end
+		end
+		print = realPrint
+		return cns
+	end
+end
+
+-- Width, height and bits per pixel from a TGA header.
+local function tga(path)
+	local f = assert(io.open(path, "rb"))
+	local h = f:read(18)
+	f:close()
+	return h:byte(13) + h:byte(14) * 256, h:byte(15) + h:byte(16) * 256, h:byte(17)
+end
+
+test("the toc's icon is the CurseForge avatar, and both icons are 64x64 32-bit TGAs", function()
+	local icon, listed
+	for line in io.lines("IWIN-forever.toc") do
+		icon = icon or line:match("^## IconTexture: (.+)$")
+		if line == "Minimap.lua" then listed = true end
+	end
+	eq(icon, "Interface\\AddOns\\IWIN-forever\\media\\icon")
+	eq(listed, true, "Minimap.lua in the toc")
+	for _, name in ipairs({ "icon", "minimap" }) do
+		local w, h, bpp = tga("media/" .. name .. ".tga")
+		eq(w .. "x" .. h .. "x" .. bpp, "64x64x32", name)
+	end
+end)
+
+test("the options page has a minimap checkbox that starts off, and no button is made", function()
+	client.load(nil)
+	eq(#client.settings.categories, 1)
+	eq(client.settings.categories[1].name, "IWIN")
+	local box = client.settings.checkboxes[1]
+	eq(box.name, "Show minimap button")
+	eq(box.default, false)
+	eq(box:GetValue(), false)
+	eq(IWINMinimapButton, nil)
+end)
+
+test("ticking the box shows the minimap button; left-click hides and shows the IWIN button", function()
+	client.load(nil)
+	local box = client.settings.checkboxes[1]
+	box:SetValue(true)
+	local b = IWINMinimapButton
+	eq(b:IsShown(), true)
+	eq(IWIN_DB.minimap.show, true, "saved")
+	eq(b.icon._texture, "Interface\\AddOns\\IWIN-forever\\media\\minimap")
+	local p = b._point
+	eq(math.abs(p[4] - math.cos(math.rad(275)) * 75) < 0.01 and math.abs(p[5] - math.sin(math.rad(275)) * 75) < 0.01, true, "at 275 degrees")
+	b._scripts.OnClick(b, "LeftButton")
+	eq(IWIN_DB.shown, false)
+	eq(IWIN_Button:IsShown(), false)
+	eq(b.icon._desaturated, true, "grey while hidden")
+	client.combat = true
+	local realPrint, said = print, nil
+	print = function(msg) said = msg end
+	b._scripts.OnClick(b, "LeftButton")
+	print = realPrint
+	eq(said and said:find("Not in combat") ~= nil, true, "says why")
+	eq(IWIN_DB.shown, false, "not in combat")
+	client.combat = false
+	b._scripts.OnClick(b, "LeftButton")
+	eq(IWIN_DB.shown, true)
+	eq(b.icon._desaturated, false)
+	b._scripts.OnClick(b, "RightButton")
+	eq(client.settings.opened, "IWIN")
+	box:SetValue(false)
+	eq(b:IsShown(), false)
+end)
+
+test("a saved minimap button comes back at login", function()
+	client.load({ minimap = { show = true, angle = 90 } })
+	eq(IWINMinimapButton:IsShown(), true)
+	eq(math.abs(IWINMinimapButton._point[5] - 75) < 0.01, true)
+end)
+
 print(("%d passed, %d failed"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

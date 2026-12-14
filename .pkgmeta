@@ -2,3 +2,4 @@ package-as: IWIN-forever
 
 ignore:
   - tests
+  - tools
